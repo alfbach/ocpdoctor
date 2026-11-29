@@ -109,7 +109,10 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const refreshActivity = useCallback(async () => {
-    try { setActivity(await api<AuditEvent[]>('/api/activity')); } catch { /* health remains visible elsewhere */ }
+    try {
+      const items = await api<AuditEvent[] | null>('/api/activity');
+      setActivity(Array.isArray(items) ? items : []);
+    } catch { /* health remains visible elsewhere */ }
   }, []);
 
   const refreshClusters = useCallback(async () => {

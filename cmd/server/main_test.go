@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -51,5 +52,15 @@ func TestClusterMetadataDoesNotPersistCredentialPath(t *testing.T) {
 	}
 	if strings.Contains(string(data), "kubeconfigs") || strings.Contains(string(data), "token") {
 		t.Fatalf("credential details leaked into metadata: %s", data)
+	}
+}
+
+func TestEmptyAuditSerializesAsArray(t *testing.T) {
+	data, err := json.Marshal([]AuditEvent{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != "[]" {
+		t.Fatalf("empty audit encoded as %s, want []", data)
 	}
 }

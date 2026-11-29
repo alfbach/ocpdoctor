@@ -98,7 +98,7 @@ var clusterIDPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?
 
 func main() {
 	dataDir := env("CLUSTER_DATA_DIR", "/data")
-	app := &App{clusters: loadClusters(dataDir), dataDir: dataDir, repairs: map[string]Repair{}}
+	app := &App{clusters: loadClusters(dataDir), dataDir: dataDir, repairs: map[string]Repair{}, audit: []AuditEvent{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/health", app.health)
 	mux.HandleFunc("GET /api/clusters", app.listClusters)

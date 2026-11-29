@@ -28,10 +28,12 @@ COPY --from=server /out/cluster-doctor /app/cluster-doctor
 COPY --from=web /src/web/dist /app/web
 RUN addgroup -g 1001 clusterdoctor \
     && adduser -D -u 1001 -G clusterdoctor clusterdoctor \
-    && chown -R 1001:1001 /app
+    && mkdir -p /data \
+    && chown -R 1001:1001 /app /data
 USER 1001:1001
 ENV LISTEN_ADDR=:8080 \
     STATIC_DIR=/app/web \
+    CLUSTER_DATA_DIR=/data \
     KUBECONFIG=/config/kubeconfig
 EXPOSE 8080
 ENTRYPOINT ["/app/cluster-doctor"]

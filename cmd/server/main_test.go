@@ -2,6 +2,9 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -25,5 +28,28 @@ func TestShellQuote(t *testing.T) {
 	want := `'node/it'"'"'s-safe'`
 	if got != want {
 		t.Fatalf("shellQuote() = %q, want %q", got, want)
+	}
+}
+
+func TestClusterMetadataDoesNotPersistCredentialPath(t *testing.T) {
+	dataDir := t.TempDir()
+	app := &App{
+		dataDir: dataDir,
+		clusters: map[string]Cluster{
+			"example": {
+				ID: "example", Name: "Example", APIURL: "https://api.example.test:6443",
+				CredentialType: "api-key", LocalKubeconfig: filepath.Join(dataDir, "kubeconfigs", "example.json"),
+			},
+		},
+	}
+	if err := app.saveClustersLocked(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dataDir, "clusters.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "kubeconfigs") || strings.Contains(string(data), "token") {
+		t.Fatalf("credential details leaked into metadata: %s", data)
 	}
 }

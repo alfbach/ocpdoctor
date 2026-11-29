@@ -188,6 +188,170 @@ func (a *App) getCluster(id string) (Cluster, bool) {
 	return cluster, ok
 }
 
+func (a *App) addCluster(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	var request addClusterRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON request")
+		return
+	}
+	request.ID = strings.ToLower(strings.TrimSpace(request.ID))
+	request.Name = strings.TrimSpace(request.Name)
+	request.APIURL = strings.TrimRight(strings.TrimSpace(request.APIURL), "/")
+	request.APIKey = strings.TrimSpace(request.APIKey)
+	if !clusterIDPattern.MatchString(request.ID) {
+		writeError(w, http.StatusBadRequest, "cluster ID must contain lowercase letters, numbers or hyphens")
+		return
+	}
+	if request.Name == "" || len(request.Name) > 80 {
+		writeError(w, http.StatusBadRequest, "cluster name is required and must be at most 80 characters")
+		return
+	}
+	parsedURL, err := url.Parse(request.APIURL)
+	if err != nil || parsedURL.Scheme != "https" || parsedURL.Host == "" || parsedURL.Path != "" || parsedURL.User != nil || parsedURL.RawQuery != "" || parsedURL.Fragment != "" {
+		writeError(w, http.StatusBadRequest, "API URL must be an HTTPS origin, for example https://api.example.com:6443")
+		return
+	}
+	if request.APIKey == "" || len(request.APIKey) > 64<<10 {
+		writeError(w, http.StatusBadRequest, "API key is required")
+		return
+	}
+	if _, exists := a.getCluster(request.ID); exists {
+		writeError(w, http.StatusConflict, "cluster ID already exists")
+		return
+	}
+
+	kubeconfigDir := filepath.Join(a.dataDir, "kubeconfigs")
+	if err := os.MkdirAll(kubeconfigDir, 0700); err != nil {
+		writeError(w, http.StatusInternalServerError, "cluster storage is not writable")
+		return
+	}
+	temporary, err := os.CreateTemp(kubeconfigDir, ".new-cluster-*.json")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "cannot create credential file")
+		return
+	}
+	temporaryPath := temporary.Name()
+	defer os.Remove(temporaryPath)
+	_ = temporary.Chmod(0600)
+	kubeconfig := map[string]any{
+		"apiVersion": "v1",
+		"kind":       "Config",
+		"clusters": []any{map[string]any{
+			"name":    request.ID,
+			"cluster": map[string]any{"server": request.APIURL, "insecure-skip-tls-verify": request.InsecureSkipTLS},
+		}},
+		"users": []any{map[string]any{"name": request.ID, "user": map[string]any{"token": request.APIKey}}},
+		"contexts": []any{map[string]any{
+			"name":    request.ID,
+			"context": map[string]any{"cluster": request.ID, "user": request.ID, "namespace": "default"},
+		}},
+		"current-context": request.ID,
+	}
+	encoder := json.NewEncoder(temporary)
+	encodeErr := encoder.Encode(kubeconfig)
+	closeErr := temporary.Close()
+	if encodeErr != nil || closeErr != nil {
+		writeError(w, http.StatusInternalServerError, "cannot store credential file")
+		return
+	}
+
+	testCluster := Cluster{ID: request.ID, Name: request.Name, Context: request.ID, APIURL: request.APIURL, CredentialType: "api-key", LocalKubeconfig: temporaryPath}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	var nodes objectList
+	if err := a.ocJSON(ctx, testCluster, &nodes, "get", "nodes", "-o", "json"); err != nil {
+		writeError(w, http.StatusBadGateway, "cluster validation failed: "+cleanError(err))
+		return
+	}
+	if len(nodes.Items) == 0 {
+		writeError(w, http.StatusBadGateway, "cluster validation returned no nodes")
+		return
+	}
+
+	finalPath := filepath.Join(kubeconfigDir, request.ID+".json")
+	if err := os.Rename(temporaryPath, finalPath); err != nil {
+		writeError(w, http.StatusInternalServerError, "cannot activate credential file")
+		return
+	}
+	cluster := testCluster
+	cluster.LocalKubeconfig = finalPath
+	a.mu.Lock()
+	if _, exists := a.clusters[cluster.ID]; exists {
+		a.mu.Unlock()
+		_ = os.Remove(finalPath)
+		writeError(w, http.StatusConflict, "cluster ID already exists")
+		return
+	}
+	a.clusters[cluster.ID] = cluster
+	if err := a.saveClustersLocked(); err != nil {
+		delete(a.clusters, cluster.ID)
+		a.mu.Unlock()
+		_ = os.Remove(finalPath)
+		writeError(w, http.StatusInternalServerError, "cannot persist cluster metadata")
+		return
+	}
+	a.mu.Unlock()
+	a.record(cluster.ID, "cluster-add", "cluster", "success", fmt.Sprintf("%d nodes validated", len(nodes.Items)))
+	writeJSON(w, http.StatusCreated, cluster)
+}
+
+func (a *App) deleteCluster(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if r.Header.Get("X-Confirm-Delete") != "delete:"+id {
+		writeError(w, http.StatusPreconditionRequired, "type the cluster ID to confirm removal")
+		return
+	}
+	a.mu.Lock()
+	cluster, ok := a.clusters[id]
+	if !ok {
+		a.mu.Unlock()
+		writeError(w, http.StatusNotFound, "unknown cluster")
+		return
+	}
+	delete(a.clusters, id)
+	if err := a.saveClustersLocked(); err != nil {
+		a.clusters[id] = cluster
+		a.mu.Unlock()
+		writeError(w, http.StatusInternalServerError, "cannot persist cluster removal")
+		return
+	}
+	for repairID, repair := range a.repairs {
+		if repair.ClusterID == id {
+			delete(a.repairs, repairID)
+		}
+	}
+	a.mu.Unlock()
+	if cluster.CredentialType == "api-key" {
+		credentialRoot := filepath.Join(a.dataDir, "kubeconfigs") + string(os.PathSeparator)
+		if strings.HasPrefix(cluster.LocalKubeconfig, credentialRoot) {
+			_ = os.Remove(cluster.LocalKubeconfig)
+		}
+	}
+	a.record(id, "cluster-remove", "cluster", "success", "local connection and stored API key removed")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *App) saveClustersLocked() error {
+	if err := os.MkdirAll(a.dataDir, 0700); err != nil {
+		return err
+	}
+	items := make([]Cluster, 0, len(a.clusters))
+	for _, cluster := range a.clusters {
+		items = append(items, cluster)
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].ID < items[j].ID })
+	data, err := json.MarshalIndent(items, "", "  ")
+	if err != nil {
+		return err
+	}
+	temporary := filepath.Join(a.dataDir, ".clusters.json.tmp")
+	if err := os.WriteFile(temporary, data, 0600); err != nil {
+		return err
+	}
+	return os.Rename(temporary, filepath.Join(a.dataDir, "clusters.json"))
+}
+
 func (a *App) analyzeHandler(w http.ResponseWriter, r *http.Request) {
 	cluster, ok := a.getCluster(r.PathValue("id"))
 	if !ok {

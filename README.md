@@ -13,6 +13,7 @@ Lokale Web-App für Analyse, kontrollierte Reparaturen und Herunterfahren der Op
 - Für `mobilesno` wird ausschließlich die einzelne Datei `~/.kube/mobilesno-recovery-kubeconfig` read-only eingebunden; das gesamte SSH-Verzeichnis wird nicht in den Container gemountet. Das Backend unterstützt bei Bedarf einen explizit konfigurierten SSH-Fallback.
 - Der Container läuft als Non-Root, read-only, ohne Linux-Capabilities und ist nur an `127.0.0.1` gebunden.
 - Das Laufzeit-Audit-Log enthält keine Tokens oder Kubeconfig-Inhalte.
+- Dynamisch hinzugefügte API-Keys liegen mit Dateimodus `0600` im lokalen Podman-Volume `ocpdoctor-data`. Sie werden nie über die Cluster-API an den Browser zurückgegeben.
 
 ## Start mit Podman Desktop
 
@@ -86,6 +87,20 @@ Vite leitet `/api` an `localhost:8080` weiter.
 ## Cluster stoppen
 
 Im Dashboard steht pro Cluster **Cluster stoppen** zur Verfügung. Zur Bestätigung muss die Cluster-ID (`minisno` oder `mobilesno`) eingegeben werden. Nach dem Poweroff ist der SNO-Cluster nicht mehr per API erreichbar und muss physisch oder über sein Out-of-Band-Management wieder gestartet werden.
+
+## Cluster hinzufügen und entfernen
+
+Über **Cluster hinzufügen** werden Anzeigename, eine eindeutige Cluster-ID, die HTTPS-API-URL und ein OpenShift-Bearer-Token erfasst. Cluster Doctor führt vor dem Speichern einen authentifizierten Node-Check aus. Für interne Cluster mit eigener CA kann die TLS-Prüfung ausdrücklich deaktiviert werden.
+
+**Entfernen** löscht nur den lokalen Eintrag und einen von Cluster Doctor gespeicherten API-Key. Der OpenShift-Cluster und seine Ressourcen bleiben unverändert. Die Aktion verlangt zur Bestätigung die exakte Cluster-ID.
+
+Ein Token kann beispielsweise mit einem bereits angemeldeten `oc` erzeugt bzw. angezeigt werden:
+
+```bash
+oc whoami -t
+```
+
+Behandle diesen Wert wie ein Passwort und verwende möglichst einen dedizierten ServiceAccount mit den tatsächlich benötigten Rechten.
 
 Das System ist absichtlich konservativ. Weitere Reparaturen sollten als serverseitig validierte, eng begrenzte Aktionen ergänzt werden – niemals als frei ausführbarer Shell-Befehl aus dem Browser.
 

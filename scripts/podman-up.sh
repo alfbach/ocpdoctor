@@ -19,6 +19,7 @@ fi
 
 "$PODMAN_BIN" info >/dev/null
 "$PODMAN_BIN" build -t "$IMAGE" .
+"$PODMAN_BIN" volume create ocpdoctor-data >/dev/null
 "$PODMAN_BIN" rm -f cluster-doctor-app >/dev/null 2>&1 || true
 "$PODMAN_BIN" run -d --name cluster-doctor-app \
   --restart=unless-stopped \
@@ -32,6 +33,7 @@ fi
   -p 127.0.0.1:8080:8080 \
   -v "$KUBECONFIG_FILE:/config/kubeconfig:ro" \
   -v "$MOBILESNO_KUBECONFIG_FILE:/config/mobilesno-recovery:ro" \
+  -v "ocpdoctor-data:/data:U" \
   "$IMAGE"
 
 echo "Cluster Doctor: http://localhost:8080"

@@ -21,6 +21,7 @@ services:
         source: ${HOME}/.kube/mobilesno-recovery-kubeconfig
         target: /config/mobilesno-recovery
         read_only: true
+      - cluster-doctor-data:/data:U
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -28,4 +29,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp:size=32m,mode=1777
+
+volumes:
+  cluster-doctor-data:
 

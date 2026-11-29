@@ -7,6 +7,7 @@ import {
   CardBody,
   CardHeader,
   CardTitle,
+  Checkbox,
   Content,
   Divider,
   EmptyState,
@@ -46,17 +47,19 @@ import {
   ExclamationTriangleIcon,
   HistoryIcon,
   OutlinedClockIcon,
+  PlusCircleIcon,
   PowerOffIcon,
   RedhatIcon,
   SearchIcon,
   ServerIcon,
   ShieldAltIcon,
   SyncAltIcon,
+  TrashIcon,
   WrenchIcon
 } from '@patternfly/react-icons';
 import { Table, Tbody, Td, Th, Thead, Tr } from '@patternfly/react-table';
 
-type Cluster = { id: string; name: string; context: string };
+type Cluster = { id: string; name: string; context: string; apiUrl?: string; credentialType: string };
 type Issue = { severity: 'danger' | 'warning' | 'info'; title: string; detail: string; resource?: string };
 type Repair = { id: string; clusterId: string; title: string; description: string; risk: string; automatic: boolean };
 type Analysis = {
@@ -98,16 +101,27 @@ export function App() {
   const [confirmRepair, setConfirmRepair] = useState<Repair>();
   const [confirmShutdown, setConfirmShutdown] = useState<Cluster>();
   const [shutdownText, setShutdownText] = useState('');
+  const [addOpen, setAddOpen] = useState(false);
+  const [addBusy, setAddBusy] = useState(false);
+  const [newCluster, setNewCluster] = useState({ id: '', name: '', apiUrl: '', apiKey: '', insecureSkipTls: false });
+  const [confirmDelete, setConfirmDelete] = useState<Cluster>();
+  const [deleteText, setDeleteText] = useState('');
   const [sidebarOpen, setSidebarOpen] = useState(true);
 
   const refreshActivity = useCallback(async () => {
     try { setActivity(await api<AuditEvent[]>('/api/activity')); } catch { /* health remains visible elsewhere */ }
   }, []);
 
+  const refreshClusters = useCallback(async () => {
+    const items = await api<Cluster[]>('/api/clusters');
+    setClusters(items);
+    return items;
+  }, []);
+
   useEffect(() => {
-    api<Cluster[]>('/api/clusters').then(setClusters).catch((error) => setMessage({ type: 'danger', text: error.message }));
+    refreshClusters().catch((error) => setMessage({ type: 'danger', text: error.message }));
     refreshActivity();
-  }, [refreshActivity]);
+  }, [refreshActivity, refreshClusters]);
 
   const analyze = useCallback(async (id: string) => {
     setBusy((value) => ({ ...value, [id]: true }));
@@ -169,6 +183,45 @@ export function App() {
     }
   };
 
+  const addCluster = async () => {
+    setAddBusy(true);
+    setMessage(undefined);
+    try {
+      const cluster = await api<Cluster>('/api/clusters', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(newCluster)
+      });
+      await refreshClusters();
+      setSelected(cluster.id);
+      setAddOpen(false);
+      setNewCluster({ id: '', name: '', apiUrl: '', apiKey: '', insecureSkipTls: false });
+      setMessage({ type: 'success', text: `${cluster.name} wurde geprüft und hinzugefügt.` });
+      await analyze(cluster.id);
+    } catch (error) {
+      setMessage({ type: 'danger', text: error instanceof Error ? error.message : 'Cluster konnte nicht hinzugefügt werden' });
+    } finally {
+      setAddBusy(false);
+    }
+  };
+
+  const removeCluster = async (cluster: Cluster) => {
+    try {
+      await api(`/api/clusters/${cluster.id}`, {
+        method: 'DELETE', headers: { 'X-Confirm-Delete': `delete:${cluster.id}` }
+      });
+      const items = await refreshClusters();
+      setAnalyses((value) => { const next = { ...value }; delete next[cluster.id]; return next; });
+      setSelected(items[0]?.id ?? '');
+      setConfirmDelete(undefined);
+      setDeleteText('');
+      setMessage({ type: 'success', text: `${cluster.name} wurde aus Cluster Doctor entfernt. Der OpenShift-Cluster wurde nicht verändert.` });
+      await refreshActivity();
+    } catch (error) {
+      setMessage({ type: 'danger', text: error instanceof Error ? error.message : 'Cluster konnte nicht entfernt werden' });
+    }
+  };
+
   const current = analyses[selected];
   const degradedOperators = useMemo(() => current?.operators.filter((operator) => operator.status !== 'Available') ?? [], [current]);
 
@@ -206,6 +259,7 @@ export function App() {
             </button>
           );
         })}
+        <Button className="add-cluster-button" variant="secondary" icon={<PlusCircleIcon />} onClick={() => setAddOpen(true)}>Cluster hinzufügen</Button>
         <Divider />
         <div className="sidebar-note"><ShieldAltIcon /><span>Schreibzugriffe sind auf geprüfte Reparaturen beschränkt.</span></div>
       </PageSidebarBody>
@@ -231,16 +285,20 @@ export function App() {
         <Flex justifyContent={{ default: 'justifyContentSpaceBetween' }} alignItems={{ default: 'alignItemsCenter' }} className="section-toolbar">
           <FlexItem>
             <Title headingLevel="h2">{clusters.find((cluster) => cluster.id === selected)?.name ?? selected}</Title>
-            <span className="subtle">Kontext: {clusters.find((cluster) => cluster.id === selected)?.context ?? '—'}</span>
+            <span className="subtle">{clusters.find((cluster) => cluster.id === selected)?.apiUrl || `Kontext: ${clusters.find((cluster) => cluster.id === selected)?.context ?? '—'}`}</span>
           </FlexItem>
           <FlexItem>
             <Flex>
-              <FlexItem><Button variant="danger" icon={<PowerOffIcon />} isDisabled={busy[selected]} onClick={() => {
+              <FlexItem><Button variant="secondary" icon={<TrashIcon />} isDisabled={!selected || busy[selected]} onClick={() => {
+                const cluster = clusters.find((item) => item.id === selected);
+                if (cluster) { setDeleteText(''); setConfirmDelete(cluster); }
+              }}>Entfernen</Button></FlexItem>
+              <FlexItem><Button variant="danger" icon={<PowerOffIcon />} isDisabled={!selected || busy[selected]} onClick={() => {
                 const cluster = clusters.find((item) => item.id === selected);
                 if (cluster) { setShutdownText(''); setConfirmShutdown(cluster); }
               }}>Cluster stoppen</Button></FlexItem>
-              <FlexItem><Button variant="secondary" icon={<WrenchIcon />} isDisabled={busy[selected]} onClick={() => remediateSafe(selected)}>Sichere Reparaturen</Button></FlexItem>
-              <FlexItem><Button variant="primary" icon={busy[selected] ? <Spinner size="sm" /> : <SyncAltIcon />} isDisabled={busy[selected]} onClick={() => analyze(selected)}>Jetzt analysieren</Button></FlexItem>
+              <FlexItem><Button variant="secondary" icon={<WrenchIcon />} isDisabled={!selected || busy[selected]} onClick={() => remediateSafe(selected)}>Sichere Reparaturen</Button></FlexItem>
+              <FlexItem><Button variant="primary" icon={busy[selected] ? <Spinner size="sm" /> : <SyncAltIcon />} isDisabled={!selected || busy[selected]} onClick={() => analyze(selected)}>Jetzt analysieren</Button></FlexItem>
             </Flex>
           </FlexItem>
         </Flex>
@@ -248,8 +306,8 @@ export function App() {
         {!current ? (
           <Card className="welcome-card"><CardBody>
             <EmptyState icon={SearchIcon} titleText="Bereit für den Cluster-Check" headingLevel="h2">
-              <EmptyStateBody>Die Analyse liest Nodes, ClusterOperators, Pods, MachineConfig und CSRs. Es werden dabei keine Änderungen vorgenommen.</EmptyStateBody>
-              <Button variant="primary" onClick={() => analyze(selected)} isLoading={busy[selected]}>Analyse starten</Button>
+              <EmptyStateBody>{selected ? 'Die Analyse liest Nodes, ClusterOperators, Pods, MachineConfig und CSRs. Es werden dabei keine Änderungen vorgenommen.' : 'Füge zuerst einen OpenShift-Cluster über die linke Navigation hinzu.'}</EmptyStateBody>
+              <Button variant="primary" onClick={() => selected ? analyze(selected) : setAddOpen(true)} isLoading={busy[selected]}>{selected ? 'Analyse starten' : 'Cluster hinzufügen'}</Button>
             </EmptyState>
           </CardBody></Card>
         ) : (
@@ -320,6 +378,43 @@ export function App() {
         <ModalFooter>
           <Button variant="danger" icon={<PowerOffIcon />} isDisabled={shutdownText !== confirmShutdown?.id} onClick={() => confirmShutdown && shutdownCluster(confirmShutdown)}>Jetzt herunterfahren</Button>
           <Button variant="link" onClick={() => { setConfirmShutdown(undefined); setShutdownText(''); }}>Abbrechen</Button>
+        </ModalFooter>
+      </Modal>
+
+      <Modal isOpen={addOpen} onClose={() => !addBusy && setAddOpen(false)} variant="medium">
+        <ModalHeader title="OpenShift-Cluster hinzufügen" titleIconVariant="info" />
+        <ModalBody>
+          <p className="modal-intro">Der API-Key wird zuerst gegen den Cluster geprüft und anschließend nur im lokalen Podman-Datenträger gespeichert.</p>
+          <div className="cluster-form">
+            <label htmlFor="cluster-name">Anzeigename</label>
+            <TextInput id="cluster-name" value={newCluster.name} onChange={(_event, value) => setNewCluster((item) => ({ ...item, name: value }))} placeholder="Produktions-SNO" />
+            <label htmlFor="cluster-id">Cluster-ID</label>
+            <TextInput id="cluster-id" value={newCluster.id} onChange={(_event, value) => setNewCluster((item) => ({ ...item, id: value.toLowerCase().replace(/[^a-z0-9-]/g, '') }))} placeholder="production-sno" />
+            <small>Kleinbuchstaben, Zahlen und Bindestriche; dient auch als Bestätigungstext.</small>
+            <label htmlFor="cluster-api-url">API-URL</label>
+            <TextInput id="cluster-api-url" value={newCluster.apiUrl} onChange={(_event, value) => setNewCluster((item) => ({ ...item, apiUrl: value }))} placeholder="https://api.cluster.example.com:6443" />
+            <label htmlFor="cluster-api-key">API-Key / Bearer-Token</label>
+            <TextInput id="cluster-api-key" type="password" value={newCluster.apiKey} onChange={(_event, value) => setNewCluster((item) => ({ ...item, apiKey: value }))} autoComplete="off" />
+            <Checkbox id="cluster-insecure" label="TLS-Zertifikat nicht prüfen (nur für interne Testcluster)" isChecked={newCluster.insecureSkipTls} onChange={(_event, checked) => setNewCluster((item) => ({ ...item, insecureSkipTls: checked }))} />
+          </div>
+        </ModalBody>
+        <ModalFooter>
+          <Button variant="primary" icon={<PlusCircleIcon />} isLoading={addBusy} isDisabled={addBusy || !newCluster.id || !newCluster.name || !newCluster.apiUrl || !newCluster.apiKey} onClick={addCluster}>Prüfen und hinzufügen</Button>
+          <Button variant="link" isDisabled={addBusy} onClick={() => setAddOpen(false)}>Abbrechen</Button>
+        </ModalFooter>
+      </Modal>
+
+      <Modal isOpen={Boolean(confirmDelete)} onClose={() => { setConfirmDelete(undefined); setDeleteText(''); }} variant="small">
+        <ModalHeader title="Cluster aus Cluster Doctor entfernen?" titleIconVariant="warning" />
+        <ModalBody>
+          <Alert isInline variant="warning" title="Der OpenShift-Cluster selbst wird nicht gelöscht oder verändert." />
+          <p className="shutdown-copy">Der lokale Eintrag und ein in Cluster Doctor gespeicherter API-Key werden dauerhaft entfernt.</p>
+          <label className="shutdown-label" htmlFor="delete-confirmation">Zur Bestätigung <strong>{confirmDelete?.id}</strong> eingeben:</label>
+          <TextInput id="delete-confirmation" value={deleteText} onChange={(_event, value) => setDeleteText(value)} aria-label="Cluster-ID zur Löschbestätigung" />
+        </ModalBody>
+        <ModalFooter>
+          <Button variant="danger" icon={<TrashIcon />} isDisabled={deleteText !== confirmDelete?.id} onClick={() => confirmDelete && removeCluster(confirmDelete)}>Zugang entfernen</Button>
+          <Button variant="link" onClick={() => { setConfirmDelete(undefined); setDeleteText(''); }}>Abbrechen</Button>
         </ModalFooter>
       </Modal>
     </Page>

@@ -19,7 +19,9 @@ fi
 
 "$PODMAN_BIN" info >/dev/null
 "$PODMAN_BIN" build -t "$IMAGE" .
-"$PODMAN_BIN" volume create ocpdoctor-data >/dev/null
+if ! "$PODMAN_BIN" volume exists ocpdoctor-data; then
+  "$PODMAN_BIN" volume create ocpdoctor-data >/dev/null
+fi
 "$PODMAN_BIN" rm -f cluster-doctor-app >/dev/null 2>&1 || true
 "$PODMAN_BIN" run -d --name cluster-doctor-app \
   --restart=unless-stopped \

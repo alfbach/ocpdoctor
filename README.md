@@ -2,6 +2,8 @@
 
 Lokale Web-App für Analyse, kontrollierte Reparaturen und Herunterfahren der OpenShift-SNO-Cluster `minisno` und `mobilesno`. Das UI basiert auf PatternFly 6, das Backend ist eine kleine Go-Anwendung. `minisno` wird über den vorhandenen Kubeconfig-Kontext angesprochen; `mobilesno` verwendet zusätzlich den vorhandenen Mac-SSH-Schlüssel und die lokale OpenShift-Recovery-Kubeconfig auf dem Node. Dadurch funktioniert die Diagnose auch dann, wenn der externe OAuth-Token abgelaufen ist.
 
+Die Oberfläche unterstützt Englisch und Deutsch. Englisch ist die Standardsprache; die Auswahl im Header wird lokal im Browser gespeichert.
+
 ## Sicherheitsmodell
 
 - Die Mac-Kubeconfig wird **read-only** nach `/config/kubeconfig` gemountet.

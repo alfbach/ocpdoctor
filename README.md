@@ -1,0 +1,91 @@
+# Red Hat Cluster Doctor
+
+Lokale Web-App für Analyse, kontrollierte Reparaturen und Herunterfahren der OpenShift-SNO-Cluster `minisno` und `mobilesno`. Das UI basiert auf PatternFly 6, das Backend ist eine kleine Go-Anwendung. `minisno` wird über den vorhandenen Kubeconfig-Kontext angesprochen; `mobilesno` verwendet zusätzlich den vorhandenen Mac-SSH-Schlüssel und die lokale OpenShift-Recovery-Kubeconfig auf dem Node. Dadurch funktioniert die Diagnose auch dann, wenn der externe OAuth-Token abgelaufen ist.
+
+## Sicherheitsmodell
+
+- Die Mac-Kubeconfig wird **read-only** nach `/config/kubeconfig` gemountet.
+- Cluster und Kontexte sind serverseitig allowgelistet; der Browser kann keine freien `oc`-Argumente senden.
+- Reparaturvorschläge werden serverseitig erzeugt, sind zufällig referenziert und laufen nach 30 Minuten ab.
+- Automatisch erlaubt ist derzeit nur `uncordon`, wenn der Node `Ready`, MCO `Done`, `currentConfig == desiredConfig` und `desiredDrain` ein Uncordon verlangt.
+- CSR-Freigaben benötigen eine explizite Bestätigung im UI.
+- Das Herunterfahren ist nur für einen einzelnen `Ready`-Node möglich, verlangt die exakte Cluster-ID und führt ausschließlich `systemctl poweroff` über einen OpenShift-Debug-Pod aus.
+- Für `mobilesno` wird ausschließlich die einzelne Datei `~/.kube/mobilesno-recovery-kubeconfig` read-only eingebunden; das gesamte SSH-Verzeichnis wird nicht in den Container gemountet. Das Backend unterstützt bei Bedarf einen explizit konfigurierten SSH-Fallback.
+- Der Container läuft als Non-Root, read-only, ohne Linux-Capabilities und ist nur an `127.0.0.1` gebunden.
+- Das Laufzeit-Audit-Log enthält keine Tokens oder Kubeconfig-Inhalte.
+
+## Start mit Podman Desktop
+
+Voraussetzungen:
+
+- Podman Desktop ist installiert und seine Podman-Machine läuft.
+- Der Kontext `minisno` existiert in `~/.kube/config`.
+- Der Mac kann `core@10.10.10.220` per `~/.ssh/id_ed25519` ohne Passwort erreichen.
+- `~/.kube/mobilesno-recovery-kubeconfig` ist vorhanden und nur für den lokalen Benutzer lesbar (`chmod 600`). Die Datei gehört nicht ins Repository.
+
+```bash
+./scripts/podman-up.sh
+```
+
+Danach: <http://localhost:8080>
+
+Stoppen:
+
+```bash
+./scripts/podman-down.sh
+```
+
+Alternativ kann `podman compose up --build -d` mit der enthaltenen `compose.yaml` verwendet werden. Der Wrapper nutzt standardmäßig die von Podman Desktop installierte CLI unter `/opt/podman/bin/podman`.
+
+Abweichende SSH-Werte können beim Start gesetzt werden:
+
+```bash
+MOBILESNO_SSH_HOST=core@10.10.10.220 \
+MOBILESNO_SSH_IDENTITY=/home/clusterdoctor/.ssh/id_ed25519 \
+./scripts/podman-up.sh
+```
+
+Falls die Kubeconfig auf externe Zertifikatsdateien verweist, zuerst eine eigenständige, geflattete Datei außerhalb des Repositories anlegen und per Compose-Override mounten:
+
+```bash
+mkdir -p "$HOME/.cluster-doctor"
+KUBECONFIG="$HOME/.kube/config" oc config view --raw --flatten > "$HOME/.cluster-doctor/kubeconfig"
+chmod 600 "$HOME/.cluster-doctor/kubeconfig"
+```
+
+Dann in einer lokalen `compose.override.yaml` als Source `${HOME}/.cluster-doctor/kubeconfig` verwenden. Diese Datei niemals committen.
+
+## Lokale Entwicklung
+
+Backend (erwartet standardmäßig `/config/kubeconfig`; lokal daher Variable setzen):
+
+```bash
+KUBECONFIG="$HOME/.kube/config" STATIC_DIR=./web/dist go run ./cmd/server
+```
+
+Frontend mit Hot Reload:
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+Vite leitet `/api` an `localhost:8080` weiter.
+
+## Erkannte Zustände
+
+- Cluster nicht erreichbar
+- Node `NotReady` oder `SchedulingDisabled`
+- ClusterOperator `Degraded`, `Progressing` oder `Unavailable`
+- Pending Pods
+- `CrashLoopBackOff`, `ImagePullBackOff`, `ErrImagePull`
+- nicht freigegebene CSRs
+- abgelaufene oder abgewiesene Cluster-Anmeldung
+
+## Cluster stoppen
+
+Im Dashboard steht pro Cluster **Cluster stoppen** zur Verfügung. Zur Bestätigung muss die Cluster-ID (`minisno` oder `mobilesno`) eingegeben werden. Nach dem Poweroff ist der SNO-Cluster nicht mehr per API erreichbar und muss physisch oder über sein Out-of-Band-Management wieder gestartet werden.
+
+Das System ist absichtlich konservativ. Weitere Reparaturen sollten als serverseitig validierte, eng begrenzte Aktionen ergänzt werden – niemals als frei ausführbarer Shell-Befehl aus dem Browser.
+

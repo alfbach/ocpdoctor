@@ -40,6 +40,18 @@ Stoppen:
 
 Alternativ kann `podman compose up --build -d` mit der enthaltenen `compose.yaml` verwendet werden. Der Wrapper nutzt standardmäßig die von Podman Desktop installierte CLI unter `/opt/podman/bin/podman`.
 
+## Docker und TrueNAS SCALE
+
+Das Multi-Stage-Dockerfile unterstützt `linux/amd64` und `linux/arm64`. Compiler-Stages laufen auf der nativen Build-Plattform; damit lassen sich Images auf Apple-Silicon-Macs ohne emulierten Go-Compiler für x86-64 bauen:
+
+```bash
+podman build --platform linux/amd64 -t localhost/alfslab/ocpdoctor:truenas .
+```
+
+Für TrueNAS SCALE enthält `compose.truenas.yaml` die produktive Custom-App-Konfiguration. Das Beispiel veröffentlicht die Anwendung unter `10.10.10.34:8081`, weil Port 8080 auf `whitenas` bereits belegt ist. Die beiden Kubeconfig-Dateien müssen auf dem NAS unter `/mnt/wd/ocpdoctor/secrets/` liegen und Modus `0600` haben; `/mnt/wd/ocpdoctor/data` muss für UID/GID 1001 schreibbar sein. Keine Kubeconfig oder API-Keys gehören in das Image oder Repository.
+
+Nach dem Import des Images kann die Compose-Datei in TrueNAS unter **Apps → Discover Apps → Custom App** verwendet werden. Für ein unveröffentlichtes lokales Image verhindert `pull_policy: never` einen Registry-Zugriff.
+
 Abweichende SSH-Werte können beim Start gesetzt werden:
 
 ```bash
